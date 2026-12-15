@@ -75,7 +75,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "all | ads | searchterm | seller | finances | lightbundle | storagefee | reviews | salestraffic | ranktracker | brandanalytics | priceautomation | catalog | inventoryledger | returnsbackfill | fbareturnsbackfill | referralcommissions (inventoryledger normally runs from its own inventory-ledger.yml)"
+        description: "all | ads | searchterm | seller | finances | lightbundle | storagefee | reviews | salestraffic | listings | ranktracker | brandanalytics | priceautomation | catalog | inventoryledger | returnsbackfill | fbareturnsbackfill | referralcommissions (inventoryledger normally runs from its own inventory-ledger.yml)"
         required: false
         default: "all"
       amazonProfileId:
@@ -106,7 +106,7 @@ concurrency:
 # the private-repo checkout (repository / ref / token) to every job and
 # forwards SYNC_VERBOSE_LOGS. Edit jobs THERE, then regenerate this file;
 # only the header, the `on:` schedule and the referralcommissions job are
-# specific to this repo. Last regenerated 2026-11-17.
+# specific to this repo. Last regenerated 2026-12-15.
 jobs:
   seller:
     needs: sp-profiles
@@ -877,6 +877,56 @@ jobs:
       - run: node dist/sync.mjs
         env:
           SYNC_JOB: salestraffic
+          SYNC_VERBOSE_LOGS: ${{ secrets.SYNC_VERBOSE_LOGS }}
+          SYNC_PROFILE_ID: ${{ matrix.profile }}
+          SYNC_REASON: ${{ github.event.inputs.reason || github.event.client_payload.reason || 'cron' }}
+          SYNC_MAX_MINUTES: "25"
+          # Defensive: the "playwright" package (used only by the SERP tracker
+          # stream) has a postinstall hook that downloads Chromium/Firefox/
+          # WebKit unless this is set — these 6 ad/seller/finance streams
+          # never touch a browser, so skip it to keep npm install fast.
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TOKEN_ENCRYPTION_KEY: ${{ secrets.TOKEN_ENCRYPTION_KEY }}
+          AMAZON_LWA_CLIENT_ID: ${{ secrets.AMAZON_LWA_CLIENT_ID }}
+          AMAZON_LWA_CLIENT_SECRET: ${{ secrets.AMAZON_LWA_CLIENT_SECRET }}
+          SP_LWA_CLIENT_ID: ${{ secrets.SP_LWA_CLIENT_ID }}
+          SP_LWA_CLIENT_SECRET: ${{ secrets.SP_LWA_CLIENT_SECRET }}
+
+  # Listing content snapshots (title, bullets, description, search terms) for the Listings audit.
+  # Manual or scheduled with job=listings; not part of "all".
+  listings:
+    needs: ads-profiles
+    if: ${{ needs.ads-profiles.outputs.profiles != '[]' && (github.event.inputs.job || github.event.client_payload.job || 'all') == 'listings' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJson(needs.ads-profiles.outputs.profiles) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: RanjeetsainiBI/bi-adlytics
+          ref: main
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      # --omit=dev: none of these jobs run `next build`/lint/test (that's
+      # Vercel's job + tests.yml) - they only bundle+run scripts/sync.ts via
+      # esbuild, so the Next.js/Tailwind/ESLint/Jest/TypeScript devDependency
+      # tree (the bulk of node_modules) is dead weight here. Combined with
+      # the cache above, this is a meaningful chunk of the ~1min/job npm
+      # install time on every one of these runs - and sync.yml alone fans out
+      # into a couple dozen job runs/day across all the matrix profiles.
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - run: npx esbuild scripts/sync.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=dist/sync.mjs
+      - run: node dist/sync.mjs
+        env:
+          SYNC_JOB: listings
           SYNC_VERBOSE_LOGS: ${{ secrets.SYNC_VERBOSE_LOGS }}
           SYNC_PROFILE_ID: ${{ matrix.profile }}
           SYNC_REASON: ${{ github.event.inputs.reason || github.event.client_payload.reason || 'cron' }}
